@@ -35,8 +35,8 @@ If code and design disagree, stop and ask. Do not change the design silently.
 - `mvn -Dtest=AccountsTest test`: one test class
 
 ## Status
-- Task 1 (schema and accounts) is written but has never been run. First run `mvn test` and fix any failure. Library versions in `pom.xml` came from memory and may need a bump.
-- Next: Task 2 (idempotent transfer), then Task 3 (retries, unknown commits, concurrency), then Task 4 (HTTP API).
+- Phase 0 (Maven project, smoke test, CI running `mvn verify`) is set up. No ledger code yet.
+- Next: Task 1 (schema and accounts), then Task 2 (idempotent transfer), then Task 3 (retries, unknown commits, concurrency), then Task 4 (HTTP API).
 - Later plans: 2 coordinator, leases and fencing; 3 fault injection and invariant checker; 4 standby and 3-node failures; 5 benchmarks. Own Raft is a stretch goal.
 
 ## Style
