@@ -4,4 +4,4 @@ One short note per design decision: the context, the choice, the alternatives co
 
 Name files `NNNN-short-title.md`, numbered in the order the decisions are made.
 
-The fifteen decisions already taken (D1 to D15) are in section 13 of `docs/design-fault-tolerant-ledger-part2.md`. Copy each one into its own note here when the code that depends on it is built.
+The design document (`docs/design-fault-tolerant-ledger.md`) is the single source of truth. Its section 13 holds every decision (D1 onwards) and its section 17 lists every change. A note here records how and when a decision was made during the build; it names its D-number and does not replace the design. A new decision is agreed with Tudor, added to section 13 and 17, and then gets its note here.

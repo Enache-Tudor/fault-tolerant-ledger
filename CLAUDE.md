@@ -9,10 +9,10 @@ Bachelor thesis project (ASE Bucharest): a fault-tolerant system for accounts an
 - Package `ro.ase.ledger`. Maven groupId `ro.ase`, artifactId `ledger`.
 
 ## Docs (read before designing or changing behavior)
-- `docs/design-fault-tolerant-ledger.md` and `docs/design-fault-tolerant-ledger-part2.md`: the approved design.
+- `docs/design-fault-tolerant-ledger.md`: the approved design and the single source of truth. Plans and walkthroughs point to its sections; changes to it are listed in its section 17.
 - `docs/plan-build-roadmap.md`: phases, each with an exit check.
-- `docs/plan-1-core-ledger.md`: the current plan, tasks 1 to 4.
-If code and design disagree, stop and ask. Do not change the design silently.
+- `docs/plan-1-core-ledger.md`: the current plan, tasks 1 to 5.
+If code and design disagree, stop and ask. Do not change the design silently, and do not suggest a deviation in passing: ask Tudor before coding it.
 
 ## Hard rules for the ledger
 - Double-entry: the entries of a transfer sum to zero.
