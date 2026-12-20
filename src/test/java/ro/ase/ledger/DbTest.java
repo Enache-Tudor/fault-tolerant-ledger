@@ -9,7 +9,7 @@ import java.sql.SQLException;
 
 public abstract class DbTest {
     static final GenericContainer<?> COCKROACH=
-            new GenericContainer<>("cockroachdb/cockroach:latest-v26.2")
+            new GenericContainer<>("cockroachdb/cockroach:v26.2.15")
                     .withExposedPorts(26257, 8080)
                     .withCommand("start-single-node", "--insecure")
                     .waitingFor(Wait.forHttp("/health?ready=1").forPort(8080));
