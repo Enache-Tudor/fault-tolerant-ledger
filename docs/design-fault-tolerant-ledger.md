@@ -782,7 +782,7 @@ sequenceDiagram
 ### Account creation (D16)
 
 - `UUID Accounts.create(String createKey, boolean allowNegative)`. The `create_key` is the request's `Idempotency-Key`.
-- One transaction: look up `create_key`. If it exists, return that account's id. Otherwise generate a random `UUID`, compute `partition_id` (section 5) and insert the row with balance 0.
+- One transaction: look up `create_key`. If it exists with the same `allowNegative`, return that account's id; with a different `allowNegative`, it is a key conflict (409, as the creation endpoints' rules below say). Otherwise generate a random `UUID`, compute `partition_id` (section 5) and insert the row with balance 0.
 - Two requests with the same new key at the same moment can both miss the lookup. The unique constraint makes one insert fail with 23505; its retry (section 7) finds the key and returns the existing id. Nothing is created twice.
 
 ### Responses for `POST /transfers`
@@ -847,7 +847,7 @@ Sixteen decisions shape the system; each lists the options considered and what t
 | D13 | Checking I6 | Ownership history plus commit timestamps read through a changefeed | Per-partition sequence counter in every transfer; `crdb_internal_mvcc_timestamp` column; `now()` timestamps | Tied to real commit order with no shared hot row. The changefeed updated option is documented; crdb\_internal\_mvcc\_timestamp was not found in the official documentation, and Cockroach Labs describes crdb\_internal objects as unstable and subject to change without notice | Depends on changefeed timestamps meaning commit time (to confirm in a spike) |
 | D14 | Standing orders exactly once | `scheduled_runs` row with primary key (order, due date) in the run's transaction | Idempotency key only; `SKIP LOCKED` claims without owners | Exactly-once enforced by the schema and checkable (I7) | One more table and write per run |
 | D15 | Planned shutdown | Worker sets a draining flag; the coordinator moves its partitions | Kill and let the lease expire; the worker releases its own partitions | No lease wait on deploys; only the coordinator ever writes ownership, so every change is fenced and recorded the same way | Needs a live coordinator; without one, shutdown falls back to lease expiry |
-| D16 | Idempotent account creation | `create_key` column, `NOT NULL UNIQUE`; `create(createKey, allowNegative)` returns the existing id for a known key, otherwise generates the id (section 11) | Caller supplies the account id (`create(UUID id, ...)`); use the account id itself as the key | A retried `POST /accounts` after a lost response cannot create a second account; callers never invent ids | One more unique index; a same-key race ends in 23505 and needs the retry of section 7 |
+| D16 | Idempotent account creation | `create_key` column, `NOT NULL UNIQUE`; `create(createKey, allowNegative)` returns the existing id for a known key with the same payload (409 for another payload), otherwise generates the id (section 11) | Caller supplies the account id (`create(UUID id, ...)`); use the account id itself as the key | A retried `POST /accounts` after a lost response cannot create a second account; callers never invent ids | One more unique index; a same-key race ends in 23505 and needs the retry of section 7 |
 
 Rejected alternatives worth defending out loud: **no owners with `SKIP LOCKED`** (simpler and probably faster to fail over; kept as the measured baseline rather than dismissed) and **sagas for transfers** (needed only when the two accounts live in different databases, which is not the case here).
 
@@ -1040,4 +1040,5 @@ Every change to the approved design is listed here, newest first, with the decis
 
 | Date | Change | Sections | Record |
 | --- | --- | --- | --- |
+| Dec 19, 2026 | Clarified D16 and "Account creation": a known `create_key` with a different `allowNegative` is a key conflict (409). This only spells out the existing 409 rule of section 11 for creation endpoints; no behavior changed. | 11, 13 | This entry |
 | Dec 19, 2026 | Parts 1 and 2 merged into this one document; it becomes the single source of truth. Folded in: `create_key` on `accounts` and `create(createKey, allowNegative)` returning the id (D16); `partition_id = Math.floorMod(id.hashCode(), 64)`; `created_at` and the `entries (account_id, created_at)` index built in plan 1; 23505 retry also covers `create_key`. Two open questions added. | 5, 7, 10, 11, 13, 16 | `docs/decisions/0001-idempotent-account-creation.md` |

@@ -4,6 +4,8 @@
 
 **Goal:** A single worker that performs correct, idempotent transfers on CockroachDB (design section 16, build step 1).
 
+**Walkthrough:** `docs/walkthroughs/phase-1-core-ledger.md` explains every step of Tasks 2 to 5 in detail, with the design section for each step.
+
 **Spec:** `docs/design-fault-tolerant-ledger.md` is the single source of truth. This plan only splits it into tasks and tests; it does not restate behavior. Where a task says "design 7, Database errors and retries", read that section and build exactly what it says. If a task seems to need something the design does not say, stop and ask.
 
 **Tech Stack:** Java 25 (LTS), Maven, PostgreSQL JDBC driver, JUnit 5, Testcontainers (core module; CockroachDB started as a generic container, image pinned in `DbTest`), JDK HttpServer, Jackson.
@@ -79,6 +81,7 @@ Tests use `a` and `b`; `a` is funded with 100 from an `allowNegative` account.
   - `sameKeyConcurrently`: 20 threads, same call; all APPLIED; moved once
   - `oppositeDirections`: 50 transfers each way; all finish; `a + b` unchanged
   - `sameCreateKeyConcurrently`: 20 threads call `accounts.create("acc-x", false)`; all get the same id; one row
+  - `sameCreateKeyOtherPayload` (in `AccountsTest`): same `create_key` with a different `allowNegative` throws KeyConflictException (design section 11, 409 rule for creation endpoints)
 - [ ] Run `mvn test`; expect FAIL
 - [ ] Implement `TxRunner`; run both `TransferService.transfer` and `Accounts.create` through it
 - [ ] Run `mvn test`; expect PASS; concurrency tests 50 runs in a row
