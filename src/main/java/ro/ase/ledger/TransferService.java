@@ -1,7 +1,6 @@
 package ro.ase.ledger;
 
 
-import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -9,64 +8,60 @@ import java.sql.SQLException;
 import java.util.UUID;
 
 public class TransferService {
-    private DataSource dataSource;
-    public TransferService(DataSource dataSource) {
-        this.dataSource=dataSource;
+    private final TxRunner tx;
+    public TransferService(TxRunner tx) {
+        this.tx=tx;
     }
     public TransferResult transfer(String key, UUID from, UUID to, long amount) throws SQLException {
         if (key == null || key.isBlank() || amount <= 0 || from.equals(to)) {
             throw new IllegalArgumentException("bad transfer request");
         }
-        try (Connection c = dataSource.getConnection()) {
-            c.setAutoCommit(false);
-            try {
-                TransferResult existing = findExisting(c, key, from, to, amount);
-                if(existing!=null){
-                    c.commit();
-                    return existing;
-                }
-                Long fromBalance = null;
-                boolean fromAllowNegative = false;
-                boolean toExists = false;
+        return tx.run(c -> doTransfer(c, key, from, to, amount));
+    }
+    private TransferResult doTransfer(Connection c, String key, UUID from, UUID to, long amount) throws SQLException {
+        TransferResult existing = findExisting(c, key, from, to, amount);
+        if (existing != null) return existing;
 
-                try (PreparedStatement ps = c.prepareStatement(
-                        "SELECT id, balance, allow_negative FROM accounts WHERE id IN (?, ?)")) {
-                    ps.setObject(1, from);
-                    ps.setObject(2, to);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        while (rs.next()) {
-                            UUID id = rs.getObject("id", UUID.class);
-                            if (id.equals(from)) {
-                                fromBalance = rs.getLong("balance");
-                                fromAllowNegative = rs.getBoolean("allow_negative");
-                            } else {
-                                toExists = true;
-                            }
-                        }
+        Long fromBalance = null;
+        boolean fromAllowNegative = false;
+        boolean toExists = false;
+
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT id, balance, allow_negative FROM accounts WHERE id IN (?, ?)")) {
+            ps.setObject(1, from);
+            ps.setObject(2, to);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    UUID id = rs.getObject("id", UUID.class);
+                    if (id.equals(from)) {
+                        fromBalance = rs.getLong("balance");
+                        fromAllowNegative = rs.getBoolean("allow_negative");
+                    } else {
+                        toExists = true;
                     }
                 }
-                if (fromBalance == null) throw new UnknownAccountException(from);
-                if (!toExists) throw new UnknownAccountException(to);
-                if (!fromAllowNegative && fromBalance < amount) {
-                    insertTransfer(c, key, from, to, amount, "INSUFFICIENT_FUNDS");
-                    c.commit();
-                    return new TransferResult(TransferResult.Status.INSUFFICIENT_FUNDS);
-                }
-                insertTransfer(c, key, from, to, amount, "APPLIED");
-
-                insertEntry(c, key, from, amount*(-1));
-                insertEntry(c, key, to, amount);
-
-                addToBalance(c,from, amount*(-1));
-                addToBalance(c,to,amount);
-
-                c.commit();
-                return new TransferResult(TransferResult.Status.APPLIED);
-            } catch (SQLException | RuntimeException e) {
-                c.rollback();
-                throw e;
             }
         }
+        if (fromBalance == null) throw new UnknownAccountException(from);
+        if (!toExists) throw new UnknownAccountException(to);
+
+        if (!fromAllowNegative && fromBalance < amount) {
+            insertTransfer(c, key, from, to, amount, "INSUFFICIENT_FUNDS");
+            return new TransferResult(TransferResult.Status.INSUFFICIENT_FUNDS);
+        }
+
+        insertTransfer(c, key, from, to, amount, "APPLIED");
+        insertEntry(c, key, from, -amount);
+        insertEntry(c, key, to, amount);
+        if(from.compareTo(to) < 0){
+            addToBalance(c, from, -amount);
+            addToBalance(c, to, amount);
+        }
+        else{
+            addToBalance(c, to, amount);
+            addToBalance(c, from, -amount);
+        }
+        return new TransferResult(TransferResult.Status.APPLIED);
     }
 
     private TransferResult findExisting(Connection c, String key, UUID from, UUID to, long amount) throws SQLException{

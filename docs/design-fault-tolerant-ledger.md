@@ -382,7 +382,7 @@ sequenceDiagram
             else enough funds
                 W->>DB: insert transfer (APPLIED, worker_id, epoch)
                 W->>DB: insert 2 entries (-amount, +amount)
-                W->>DB: update 2 balances
+                W->>DB: update 2 balances (smaller account id first)
                 W->>DB: COMMIT
                 W-->>A: result
             end
@@ -828,7 +828,7 @@ Every failure in the model ends in one of two outcomes: the request succeeds exa
 
 ## 13. Design decisions
 
-Sixteen decisions shape the system; each lists the options considered and what the choice gives up, as material for the thesis chapter on design alternatives.
+Seventeen decisions shape the system; each lists the options considered and what the choice gives up, as material for the thesis chapter on design alternatives.
 
 | # | Decision | Choice | Alternatives considered | Why | What we give up |
 | --- | --- | --- | --- | --- | --- |
@@ -848,6 +848,7 @@ Sixteen decisions shape the system; each lists the options considered and what t
 | D14 | Standing orders exactly once | `scheduled_runs` row with primary key (order, due date) in the run's transaction | Idempotency key only; `SKIP LOCKED` claims without owners | Exactly-once enforced by the schema and checkable (I7) | One more table and write per run |
 | D15 | Planned shutdown | Worker sets a draining flag; the coordinator moves its partitions | Kill and let the lease expire; the worker releases its own partitions | No lease wait on deploys; only the coordinator ever writes ownership, so every change is fenced and recorded the same way | Needs a live coordinator; without one, shutdown falls back to lease expiry |
 | D16 | Idempotent account creation | `create_key` column, `NOT NULL UNIQUE`; `create(createKey, allowNegative)` returns the existing id for a known key with the same payload (409 for another payload), otherwise generates the id (section 11) | Caller supplies the account id (`create(UUID id, ...)`); use the account id itself as the key | A retried `POST /accounts` after a lost response cannot create a second account; callers never invent ids | One more unique index; a same-key race ends in 23505 and needs the retry of section 7 |
+| D17 | Lock order for balances | A transfer updates its two balance rows in ascending account id order, whatever the direction of the money | Source first, then destination; `SELECT ... FOR UPDATE` on both rows in id order; rely on the database to break deadlocks | Opposite transfers (A to B and B to A) take the same locks in the same order, so they cannot deadlock on the balances | Every code path that updates several balances must keep the order; plain serialization conflicts remain and still need the retry of section 7 |
 
 Rejected alternatives worth defending out loud: **no owners with `SKIP LOCKED`** (simpler and probably faster to fail over; kept as the measured baseline rather than dismissed) and **sagas for transfers** (needed only when the two accounts live in different databases, which is not the case here).
 
@@ -1040,5 +1041,6 @@ Every change to the approved design is listed here, newest first, with the decis
 
 | Date | Change | Sections | Record |
 | --- | --- | --- | --- |
+| Dec 23, 2026 | Added D17: the two balance updates of a transfer run in ascending account id order. The design gave no order; source-first order deadlocked opposite transfers in the Task 3 concurrency test. | 7, 13 | `docs/decisions/0002-lock-order.md` |
 | Dec 19, 2026 | Clarified D16 and "Account creation": a known `create_key` with a different `allowNegative` is a key conflict (409). This only spells out the existing 409 rule of section 11 for creation endpoints; no behavior changed. | 11, 13 | This entry |
 | Dec 19, 2026 | Parts 1 and 2 merged into this one document; it becomes the single source of truth. Folded in: `create_key` on `accounts` and `create(createKey, allowNegative)` returning the id (D16); `partition_id = Math.floorMod(id.hashCode(), 64)`; `created_at` and the `entries (account_id, created_at)` index built in plan 1; 23505 retry also covers `create_key`. Two open questions added. | 5, 7, 10, 11, 13, 16 | `docs/decisions/0001-idempotent-account-creation.md` |

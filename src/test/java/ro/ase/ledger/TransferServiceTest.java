@@ -8,13 +8,13 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class TransferServiceTest extends DbTest{
-    private final Accounts accounts = new Accounts(ds);
-    private final TransferService service = new TransferService(ds);
+    private final Accounts accounts = new Accounts(new TxRunner(ds, 10));
+    private final TransferService service = new TransferService(new TxRunner(ds, 10));
     private UUID system, a, b;
 
     @BeforeEach
@@ -114,5 +114,23 @@ public class TransferServiceTest extends DbTest{
         assertEquals(TransferResult.Status.APPLIED, result.status());
         assertEquals(90L, accounts.balance(a));
         assertEquals(10L, accounts.balance(c));
+    }
+    @Test
+    void unknownCommitIsResolved() throws Exception {
+        AtomicBoolean lie = new AtomicBoolean(true);
+        TransferService lying = new TransferService(
+                new TxRunner(LyingCommitDataSource.wrap(ds, lie), 10));
+        String key = UUID.randomUUID().toString();
+
+        TransferResult result = lying.transfer(key, a, b, 40);
+
+        assertFalse(lie.get());   // the lie really happened
+        assertEquals(TransferResult.Status.APPLIED, result.status());
+        assertEquals(60L, accounts.balance(a));
+        assertEquals(40L, accounts.balance(b));
+
+        long[] entries = countAndSum(key);
+        assertEquals(2L, entries[0]);
+        assertEquals(0L, entries[1]);
     }
 }
