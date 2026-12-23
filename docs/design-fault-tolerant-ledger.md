@@ -791,13 +791,48 @@ sequenceDiagram
 | --- | --- | --- |
 | 200 | `{"status":"APPLIED"}` | Done |
 | 422 | `{"status":"INSUFFICIENT_FUNDS"}` | Done; repeating the key returns the same answer |
-| 400 | Missing key, key starting with `sys:`, amount not positive, or `from` equals `to` | Fix the request |
+| 400 | Missing key, key starting with `sys:`, body that is not valid (see below), amount not positive, or `from` equals `to` | Fix the request |
 | 401 | Wrong or missing token | Fix the token |
 | 404 | `from` or `to` account does not exist | Fix the request |
 | 409 | Key already used with a different payload | Use a new key |
 | 503 | No owner reachable within 10 s, partition without an owner, worker queue full, deadline passed while queued, or 40001 retries exhausted; with `Retry-After` | Retry with the **same** key |
+| 500 | Unexpected error, for example a database error that must not be retried | Retry with the **same** key; if it stays, report it |
 
 The two creation endpoints use the same 200, 400, 401 and 409 rules; a standing order with a monthly `firstDate` after day 28 gets 400.
+
+### Error codes and texts (D18)
+
+Every error answer is JSON with one field: `{"error":"<text>"}`, with `Content-Type: application/json`. A client decides by the **status code**; the text is for people and may change. 422 is not in this table: it is a stored result, not an error, and keeps its `{"status":"INSUFFICIENT_FUNDS"}` body.
+
+The checks run from top to bottom and the first one that fails decides the answer.
+
+| Status | When | Error text | Raised by |
+| --- | --- | --- | --- |
+| 401 | `Authorization` missing, or not exactly `Bearer <token>` | `wrong or missing token` | check in `Api` |
+| 400 | `Idempotency-Key` missing or blank | `missing Idempotency-Key header` | check in `Api` |
+| 400 | `Idempotency-Key` starts with `sys:` | `keys starting with sys: are reserved` | check in `Api` |
+| 400 | Body is not JSON; `from` or `to` missing or not a UUID; `amount` missing, not a whole number, or too large for a `long` | `invalid body: need from and to as UUIDs and amount as a whole number` | `JsonProcessingException` or `IllegalArgumentException` while reading the body |
+| 400 | `amount` is zero or negative, or `from` equals `to` | `bad transfer request` | `IllegalArgumentException` from `TransferService` |
+| 404 | `from` or `to` account does not exist | `unknown account: <id>` | `UnknownAccountException` |
+| 409 | Key already used with a different payload | `key has been used with another payload: <key>` | `KeyConflictException` |
+| 503 | Retries exhausted; from plan 2 also no owner, queue full or deadline passed | `temporarily unavailable, retry with the same key` | `RetryExhaustedException` |
+| 500 | Anything else | `internal error` | any other `SQLException` or `RuntimeException` |
+
+- 503 also carries `Retry-After: 1` (seconds).
+- 500 never shows the real cause to the client, because it may contain SQL. The API writes the full exception to its log, so the error is not swallowed.
+- After a 500 or a 503 the client cannot know whether the transfer committed. Repeating the **same** key is safe: the key lookup returns the stored result (section 7).
+
+How a database error reaches the client (retry rules: section 7):
+
+| SQLState | Meaning | Retried by `TxRunner` | Client sees |
+| --- | --- | --- | --- |
+| `40001` | Serialization conflict or deadlock; nothing written | Yes | Normal result; 503 after 10 attempts |
+| `40003` | Commit result unknown | Yes | Normal result, through the key lookup; 503 after 10 attempts |
+| `23505` | Same key committed first by another request | Yes | The stored result, or 409 if the payload differs; 503 after 10 attempts |
+| `08xxx` | Connection lost or refused | Yes | Normal result; 503 after 10 attempts |
+| Any other, for example `42601` (SQL syntax) | A bug, not a passing fault | No | 500 |
+
+NOT\_OWNER (plan 2) stays between the API and the workers; the client never sees it.
 
 ## 12. Failure scenarios
 
@@ -849,6 +884,7 @@ Seventeen decisions shape the system; each lists the options considered and what
 | D15 | Planned shutdown | Worker sets a draining flag; the coordinator moves its partitions | Kill and let the lease expire; the worker releases its own partitions | No lease wait on deploys; only the coordinator ever writes ownership, so every change is fenced and recorded the same way | Needs a live coordinator; without one, shutdown falls back to lease expiry |
 | D16 | Idempotent account creation | `create_key` column, `NOT NULL UNIQUE`; `create(createKey, allowNegative)` returns the existing id for a known key with the same payload (409 for another payload), otherwise generates the id (section 11) | Caller supplies the account id (`create(UUID id, ...)`); use the account id itself as the key | A retried `POST /accounts` after a lost response cannot create a second account; callers never invent ids | One more unique index; a same-key race ends in 23505 and needs the retry of section 7 |
 | D17 | Lock order for balances | A transfer updates its two balance rows in ascending account id order, whatever the direction of the money | Source first, then destination; `SELECT ... FOR UPDATE` on both rows in id order; rely on the database to break deadlocks | Opposite transfers (A to B and B to A) take the same locks in the same order, so they cannot deadlock on the balances | Every code path that updates several balances must keep the order; plain serialization conflicts remain and still need the retry of section 7 |
+| D18 | Error answers | JSON body `{"error":"<text>"}` on every error; an unexpected error answers 500 `internal error` and is logged in full (section 11) | Empty error bodies; drop the connection on an unexpected error | Clients and a later web app can show a reason; a 500 is told apart from a network fault, and SQL details stay in the log | A bit more code and tests; the texts must be kept in step with the code |
 
 Rejected alternatives worth defending out loud: **no owners with `SKIP LOCKED`** (simpler and probably faster to fail over; kept as the measured baseline rather than dismissed) and **sagas for transfers** (needed only when the two accounts live in different databases, which is not the case here).
 
@@ -1033,6 +1069,7 @@ The bibliography document marks which references are still to be verified before
 - Scenario 6: keep it as a limitation (current text), or detect it from the API side.
 - TTL and grace period G (section 6), after E1.
 - Foreign keys: the diagram in section 10 marks FK links, but no text says whether they are declared constraints. `accounts.partition_id` cannot reference `partitions` before plan 2 creates that table.
+- Wrong HTTP method: section 11 does not say what, for example, `GET /transfers` answers (405 is the usual code).
 - Reads of an unknown account: section 11 does not say what `GET /accounts/{id}/balance` and `GET /accounts/{id}/entries` answer for an id that does not exist.
 
 ## 17. Change log
@@ -1041,6 +1078,7 @@ Every change to the approved design is listed here, newest first, with the decis
 
 | Date | Change | Sections | Record |
 | --- | --- | --- | --- |
+| Dec 23, 2026 | Added D18: every error answer carries `{"error":"<text>"}`, and an unexpected error answers 500. New part "Error codes and texts" in section 11; its 400 row now also names an invalid body. One open question added (wrong HTTP method). | 11, 13, 16 | `docs/decisions/0003-json-error-body.md` |
 | Dec 23, 2026 | Added D17: the two balance updates of a transfer run in ascending account id order. The design gave no order; source-first order deadlocked opposite transfers in the Task 3 concurrency test. | 7, 13 | `docs/decisions/0002-lock-order.md` |
 | Dec 19, 2026 | Clarified D16 and "Account creation": a known `create_key` with a different `allowNegative` is a key conflict (409). This only spells out the existing 409 rule of section 11 for creation endpoints; no behavior changed. | 11, 13 | This entry |
 | Dec 19, 2026 | Parts 1 and 2 merged into this one document; it becomes the single source of truth. Folded in: `create_key` on `accounts` and `create(createKey, allowNegative)` returning the id (D16); `partition_id = Math.floorMod(id.hashCode(), 64)`; `created_at` and the `entries (account_id, created_at)` index built in plan 1; 23505 retry also covers `create_key`. Two open questions added. | 5, 7, 10, 11, 13, 16 | `docs/decisions/0001-idempotent-account-creation.md` |
