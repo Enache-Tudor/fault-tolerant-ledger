@@ -834,6 +834,15 @@ How a database error reaches the client (retry rules: section 7):
 
 NOT\_OWNER (plan 2) stays between the API and the workers; the client never sees it.
 
+### Rules for the account endpoints (D19)
+
+- **Unknown account:** `GET /accounts/{id}/balance` and `GET /accounts/{id}/entries` answer 404 with `unknown account: <id>` when the account does not exist.
+- **History check:** the existence check for the history is a strong read; only the entries come from the follower read. A follower read of `accounts` would answer 404 for an account created a few seconds ago.
+- **Wrong method:** a known path with a method it does not support, for example `GET /transfers`, answers 405 with `method not allowed` and an `Allow` header naming the supported method. The check runs after the token check (401) and before all others.
+- **`limit`:** optional, default 50, allowed 1 to 200. Zero, negative, above 200 or not a whole number answers 400 with `limit must be a whole number from 1 to 200`.
+- **Bad id:** an `{id}` in the path that is not a UUID answers 400 with `account id must be a UUID`.
+- **Unknown path:** a path under `/accounts` that is not in the endpoint table, for example `/accounts/{id}/something`, answers 404 with `not found`.
+
 ## 12. Failure scenarios
 
 Every failure in the model ends in one of two outcomes: the request succeeds exactly once, or it fails visibly and a retry with the same key succeeds exactly once. Each row is a fault-injection test in section 15; rows 1 to 3 are also hit deterministically by failpoints.
@@ -863,7 +872,7 @@ Every failure in the model ends in one of two outcomes: the request succeeds exa
 
 ## 13. Design decisions
 
-Seventeen decisions shape the system; each lists the options considered and what the choice gives up, as material for the thesis chapter on design alternatives.
+Nineteen decisions shape the system; each lists the options considered and what the choice gives up, as material for the thesis chapter on design alternatives.
 
 | # | Decision | Choice | Alternatives considered | Why | What we give up |
 | --- | --- | --- | --- | --- | --- |
@@ -885,6 +894,7 @@ Seventeen decisions shape the system; each lists the options considered and what
 | D16 | Idempotent account creation | `create_key` column, `NOT NULL UNIQUE`; `create(createKey, allowNegative)` returns the existing id for a known key with the same payload (409 for another payload), otherwise generates the id (section 11) | Caller supplies the account id (`create(UUID id, ...)`); use the account id itself as the key | A retried `POST /accounts` after a lost response cannot create a second account; callers never invent ids | One more unique index; a same-key race ends in 23505 and needs the retry of section 7 |
 | D17 | Lock order for balances | A transfer updates its two balance rows in ascending account id order, whatever the direction of the money | Source first, then destination; `SELECT ... FOR UPDATE` on both rows in id order; rely on the database to break deadlocks | Opposite transfers (A to B and B to A) take the same locks in the same order, so they cannot deadlock on the balances | Every code path that updates several balances must keep the order; plain serialization conflicts remain and still need the retry of section 7 |
 | D18 | Error answers | JSON body `{"error":"<text>"}` on every error; an unexpected error answers 500 `internal error` and is logged in full (section 11) | Empty error bodies; drop the connection on an unexpected error | Clients and a later web app can show a reason; a 500 is told apart from a network fault, and SQL details stay in the log | A bit more code and tests; the texts must be kept in step with the code |
+| D19 | Account endpoint rules | 404 for reads of an unknown account and for an unknown path under `/accounts`; 400 for an id that is not a UUID; 405 for a wrong method; history `limit` default 50, maximum 200, otherwise 400 (section 11) | Empty history for an unknown account; lower a too large `limit` silently; no maximum | A wrong id is told apart from an empty history; one request cannot read an unbounded history | The history needs a second, strong read to check the account |
 
 Rejected alternatives worth defending out loud: **no owners with `SKIP LOCKED`** (simpler and probably faster to fail over; kept as the measured baseline rather than dismissed) and **sagas for transfers** (needed only when the two accounts live in different databases, which is not the case here).
 
@@ -1069,8 +1079,6 @@ The bibliography document marks which references are still to be verified before
 - Scenario 6: keep it as a limitation (current text), or detect it from the API side.
 - TTL and grace period G (section 6), after E1.
 - Foreign keys: the diagram in section 10 marks FK links, but no text says whether they are declared constraints. `accounts.partition_id` cannot reference `partitions` before plan 2 creates that table.
-- Wrong HTTP method: section 11 does not say what, for example, `GET /transfers` answers (405 is the usual code).
-- Reads of an unknown account: section 11 does not say what `GET /accounts/{id}/balance` and `GET /accounts/{id}/entries` answer for an id that does not exist.
 
 ## 17. Change log
 
@@ -1078,6 +1086,7 @@ Every change to the approved design is listed here, newest first, with the decis
 
 | Date | Change | Sections | Record |
 | --- | --- | --- | --- |
+| Dec 23, 2026 | Added D19: 404 for reads of an unknown account and for an unknown path under `/accounts`, 400 for an id that is not a UUID, 405 for a wrong method, history `limit` default 50 and maximum 200. New part "Rules for the account endpoints" in section 11; two open questions closed. | 11, 13, 16 | `docs/decisions/0004-account-endpoint-rules.md` |
 | Dec 23, 2026 | Added D18: every error answer carries `{"error":"<text>"}`, and an unexpected error answers 500. New part "Error codes and texts" in section 11; its 400 row now also names an invalid body. One open question added (wrong HTTP method). | 11, 13, 16 | `docs/decisions/0003-json-error-body.md` |
 | Dec 23, 2026 | Added D17: the two balance updates of a transfer run in ascending account id order. The design gave no order; source-first order deadlocked opposite transfers in the Task 3 concurrency test. | 7, 13 | `docs/decisions/0002-lock-order.md` |
 | Dec 19, 2026 | Clarified D16 and "Account creation": a known `create_key` with a different `allowNegative` is a key conflict (409). This only spells out the existing 409 rule of section 11 for creation endpoints; no behavior changed. | 11, 13 | This entry |

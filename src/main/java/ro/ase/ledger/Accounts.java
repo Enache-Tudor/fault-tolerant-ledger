@@ -1,10 +1,10 @@
 package ro.ase.ledger;
 
 
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
+import java.sql.*;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 public class Accounts {
@@ -48,10 +48,33 @@ public class Accounts {
                 try(PreparedStatement ps = c.prepareStatement("SELECT balance FROM accounts WHERE id= ?")) {
                     ps.setObject(1, id);
                     try (ResultSet rs = ps.executeQuery()) {
-                        if (!rs.next()) throw new IllegalArgumentException("unknown account " + id);
+                        if (!rs.next()) throw new UnknownAccountException(id);
                         return rs.getLong(1);
                     }
                 }
         });
+    }
+    public List<Entry> entries(UUID id, int limit) throws SQLException {
+        balance(id);   // throws UnknownAccountException if there is no such account
+        return tx.run(c -> readEntries(c, id, limit));
+    }
+
+    public List<Entry> readEntries(Connection c, UUID id, int limit) throws SQLException {
+        try (Statement s = c.createStatement()) {
+            s.execute("SET TRANSACTION AS OF SYSTEM TIME follower_read_timestamp()");
+        }
+        List<Entry> entries = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT idem_key, amount, created_at FROM entries WHERE account_id = ? ORDER BY created_at DESC LIMIT ?")) {
+            ps.setObject(1,id);
+            ps.setInt(2,limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String createdAt = rs.getObject("created_at", OffsetDateTime.class).toInstant().toString();
+                    entries.add(new Entry(rs.getString("idem_key"), rs.getLong("amount"), createdAt));
+                }
+            }
+        }
+        return entries;
     }
 }

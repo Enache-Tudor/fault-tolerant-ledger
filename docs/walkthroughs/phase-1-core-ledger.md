@@ -510,17 +510,19 @@ Full `mvn test` green, then `git commit -m "feat: transfer API"`.
 | `GET /accounts/{id}/balance` | 200 `{"balance": n}` | Strong: a normal `SELECT` |
 | `GET /accounts/{id}/entries?limit=n` | 200, a JSON list of `{"key", "amount", "createdAt"}`, newest first | Follower read, a few seconds stale |
 
-Still open in the design (section 16, waiting for Tudor's answer, do not decide in code): what the two `GET`s answer for an id that does not exist, and the default and maximum `limit`.
+Decided Dec 23, 2026 (D19, design section 11, "Rules for the account endpoints"): an unknown account answers 404, a wrong method answers 405, and `limit` is 50 by default and 200 at most (otherwise 400).
 
 ### Step 5.2: the follower read
 ```sql
+SET TRANSACTION AS OF SYSTEM TIME follower_read_timestamp();
+
 SELECT idem_key, amount, created_at
-FROM entries AS OF SYSTEM TIME follower_read_timestamp()
+FROM entries
 WHERE account_id = ?
 ORDER BY created_at DESC
 LIMIT ?
 ```
-`AS OF SYSTEM TIME` comes right after the table name. `follower_read_timestamp()` is about 4 to 5 seconds in the past, so any replica can answer without asking the leader: cheaper, but stale (design D10 explains the trade-off). Run it with auto-commit on (no `TxRunner`); a historical read cannot conflict.
+`SET TRANSACTION AS OF SYSTEM TIME` is the first statement of the transaction; every read after it sees the database at that time. `follower_read_timestamp()` is about 4 to 5 seconds in the past, so any replica can answer without asking the leader: cheaper, but stale (design D10 explains the trade-off). Run both statements through `TxRunner`: a historical read cannot conflict, but the connection can still be lost, and `TxRunner` retries that. (Writing `AS OF SYSTEM TIME` inside the `SELECT` works only with auto-commit on; inside a transaction CockroachDB answers `inconsistent AS OF SYSTEM TIME timestamp`.)
 
 If CockroachDB answers with a license error for `follower_read_timestamp()`, stop and paste it in the thread: it affects the design (section 16, licence risk).
 

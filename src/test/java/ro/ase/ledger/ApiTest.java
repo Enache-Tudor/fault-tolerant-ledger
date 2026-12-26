@@ -35,7 +35,7 @@ public class ApiTest extends DbTest{
         a = accounts.create(UUID.randomUUID().toString(), false);
         b = accounts.create(UUID.randomUUID().toString(), false);
         service.transfer(UUID.randomUUID().toString(), system, a, 100);
-        api = new Api(service, "test-token",0);
+        api = new Api(service,accounts ,"test-token",0);
         api.start();
     }
 
@@ -186,7 +186,7 @@ public class ApiTest extends DbTest{
                 (proxy, method, args) -> { throw new SQLException("conflict", "40001"); });
 
         api.stop();   // swap the good server for one with the fake database
-        api = new Api(new TransferService(new TxRunner(alwaysConflicts, 10, 1)), "test-token", 0);
+        api = new Api(new TransferService(new TxRunner(alwaysConflicts, 10, 1)),accounts ,"test-token", 0);
         api.start();
 
         HttpResponse<String> response = post("test-token", UUID.randomUUID().toString(), json(a, b, "40"));
@@ -202,7 +202,7 @@ public class ApiTest extends DbTest{
                 (proxy, method, args) -> { throw new SQLException("secret sql test", "42601"); });
 
         api.stop();   // swap the good server for one with the fake database
-        api = new Api(new TransferService(new TxRunner(brokenSql, 10, 1)), "test-token", 0);
+        api = new Api(new TransferService(new TxRunner(brokenSql, 10, 1)), accounts,"test-token", 0);
         api.start();
 
         HttpResponse<String> response = post("test-token", UUID.randomUUID().toString(), json(a, b, "40"));
@@ -210,5 +210,18 @@ public class ApiTest extends DbTest{
         assertEquals(500, response.statusCode());
         assertEquals("{\"error\":\"internal error\"}", response.body());
         assertEquals(100L, accounts.balance(a));
+    }
+    @Test
+    void wrongMethod() throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(
+                        URI.create("http://localhost:" + api.port() + "/transfers"))
+                .header("Authorization", "Bearer test-token")
+                .GET()
+                .build();
+
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(405, response.statusCode());
+        assertEquals("POST", response.headers().firstValue("Allow").orElse("none"));
     }
 }

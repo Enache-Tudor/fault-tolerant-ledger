@@ -15,7 +15,8 @@ public class Main {
         new Db(ds).migrate();
         TxRunner runner = new TxRunner(ds, 10);
         TransferService service = new TransferService(runner);
-        Api api = new Api(service, token, port);
+        Accounts accounts = new Accounts(runner);
+        Api api = new Api(service,accounts ,token, port);
         api.start();
         System.out.println("listening on port " + api.port());
     }
